@@ -1,9 +1,9 @@
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, Params, params};
 
-use crate::message::{MessageId, RawMessage};
+use crate::message::{AppleTime, MessageId, RawMessage};
 
 #[derive(Debug)]
 pub struct Database {
@@ -62,7 +62,23 @@ impl Database {
         after: MessageId,
         limit: u32,
     ) -> rusqlite::Result<Vec<RawMessage>> {
-        let mut statement = self.connection.prepare_cached(
+        self.messages(
+            "WHERE ROWID > ?1 ORDER BY ROWID LIMIT ?2",
+            params![after.0, limit],
+        )
+    }
+
+    pub fn messages_changed_since(&self, since: AppleTime) -> rusqlite::Result<Vec<RawMessage>> {
+        self.messages(
+            "WHERE date >= ?1 OR date_delivered >= ?1 OR date_read >= ?1
+                OR date_edited >= ?1 OR date_retracted >= ?1
+             ORDER BY ROWID",
+            params![since.nanos()],
+        )
+    }
+
+    fn messages(&self, filter: &str, params: impl Params) -> rusqlite::Result<Vec<RawMessage>> {
+        let mut statement = self.connection.prepare_cached(&format!(
             "SELECT ROWID, guid, text, attributedBody, handle_id, service, date,
                     date_read, date_delivered, date_edited, date_retracted,
                     is_from_me, item_type, group_action_type,
@@ -72,11 +88,9 @@ impl Database {
                     payload_data, message_summary_info, part_count,
                     cache_has_attachments
              FROM message
-             WHERE ROWID > ?1
-             ORDER BY ROWID
-             LIMIT ?2",
-        )?;
-        let rows = statement.query_map(params![after.0, limit], |row| {
+             {filter}"
+        ))?;
+        let rows = statement.query_map(params, |row| {
             Ok(RawMessage {
                 rowid: row.get(0)?,
                 guid: row.get(1)?,
@@ -297,6 +311,64 @@ mod tests {
         assert_eq!(
             database.messages_after(MessageId(0), 10).unwrap(),
             vec![sparse(1), full(2)]
+        );
+    }
+
+    #[test]
+    fn reads_rows_with_any_date_at_or_after_since_in_rowid_order() {
+        const SINCE: i64 = 700_000_000_000_000_000;
+        let old = |rowid| RawMessage {
+            date: Some(SINCE - 1),
+            date_read: Some(SINCE - 1),
+            date_delivered: Some(SINCE - 1),
+            date_edited: Some(0),
+            date_retracted: Some(0),
+            ..sparse(rowid)
+        };
+        let sent = RawMessage {
+            date: Some(SINCE),
+            ..old(60)
+        };
+        let delivered = RawMessage {
+            date_delivered: Some(SINCE + 1),
+            ..old(20)
+        };
+        let read = RawMessage {
+            date_read: Some(SINCE + 2),
+            ..old(50)
+        };
+        let edited = RawMessage {
+            date_edited: Some(SINCE + 3),
+            ..old(10)
+        };
+        let retracted = RawMessage {
+            date_retracted: Some(SINCE),
+            ..old(40)
+        };
+        let fixture = chat_db();
+        for raw in [
+            &sent,
+            &delivered,
+            &old(30),
+            &read,
+            &edited,
+            &sparse(70),
+            &retracted,
+        ] {
+            insert(&fixture.connection, raw);
+        }
+        let database = Database::open(&fixture.path).unwrap();
+        assert_eq!(
+            database
+                .messages_changed_since(AppleTime::from_nanos(SINCE).unwrap())
+                .unwrap(),
+            vec![edited, delivered, retracted, read, sent]
+        );
+        assert_eq!(
+            database
+                .messages_changed_since(AppleTime::from_nanos(SINCE + 4).unwrap())
+                .unwrap(),
+            vec![]
         );
     }
 
