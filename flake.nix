@@ -32,6 +32,7 @@
       inherit devShells formatter;
 
       checks = eachSystem (system: {
+        cargo-test = pkgsFor.${system}.callPackage ./nix/cargo-test.nix { };
         devshell-default = devShells.${system}.default;
         formatting = formatter.${system}.check self;
       });
