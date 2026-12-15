@@ -3,3 +3,6 @@ name = "imessage-database"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+[dependencies]
+plist = { version = "1.10.5", default-features = false }
