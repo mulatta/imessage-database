@@ -177,6 +177,18 @@ impl Database {
         rows.collect()
     }
 
+    pub fn unlinked_message_ids(&self) -> rusqlite::Result<Vec<MessageId>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT ROWID FROM message
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM chat_message_join WHERE message_id = message.ROWID
+             )
+             ORDER BY ROWID",
+        )?;
+        let rows = statement.query_map([], |row| Ok(MessageId(row.get(0)?)))?;
+        rows.collect()
+    }
+
     pub fn attachments(&self, ids: &[AttachmentId]) -> rusqlite::Result<Vec<RawAttachment>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT ROWID, guid, filename, uti, mime_type, transfer_name, total_bytes,
@@ -817,6 +829,29 @@ mod tests {
                 (ChatId(2), HandleId(1)),
                 (ChatId(2), HandleId(2)),
             ]
+        );
+    }
+
+    #[test]
+    fn unlinked_message_ids_are_rows_in_no_chat_in_ascending_order() {
+        let in_chats = |rowid, chat_ids| RawMessage {
+            chat_ids,
+            ..sparse(rowid)
+        };
+        let fixture = chat_db();
+        let database = Database::open(&fixture.path).unwrap();
+        assert_eq!(database.unlinked_message_ids().unwrap(), vec![]);
+        for raw in [
+            in_chats(40, vec![]),
+            in_chats(10, vec![3]),
+            in_chats(30, vec![3, 8]),
+            in_chats(20, vec![]),
+        ] {
+            insert(&fixture.connection, &raw);
+        }
+        assert_eq!(
+            database.unlinked_message_ids().unwrap(),
+            vec![MessageId(20), MessageId(40)]
         );
     }
 
