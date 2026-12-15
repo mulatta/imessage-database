@@ -11,6 +11,9 @@ pub struct MessageId(pub i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HandleId(pub i64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChatId(pub i64);
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Guid(pub String);
 
@@ -57,6 +60,7 @@ pub struct RawMessage {
     pub message_summary_info: Option<Vec<u8>>,
     pub part_count: Option<i64>,
     pub cache_has_attachments: i64,
+    pub chat_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -82,6 +86,7 @@ pub struct Header {
     pub author: Author,
     pub service: Option<String>,
     pub dates: Dates,
+    pub chats: Vec<ChatId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +204,7 @@ impl From<RawMessage> for Entry {
                 edited: time(raw.date_edited),
                 retracted: time(raw.date_retracted),
             },
+            chats: raw.chat_ids.into_iter().map(ChatId).collect(),
         };
         let body = row_body(raw.attributed_body, raw.text);
         if raw.item_type != 0 {
@@ -409,6 +415,7 @@ mod tests {
             message_summary_info: None,
             part_count: Some(1),
             cache_has_attachments: 0,
+            chat_ids: vec![],
         }
     }
 
@@ -422,6 +429,7 @@ mod tests {
                 sent: AppleTime::from_nanos(SENT),
                 ..Dates::default()
             },
+            chats: vec![],
         }
     }
 
@@ -545,6 +553,7 @@ mod tests {
             balloon_bundle_id: Some("com.example.app".to_owned()),
             cache_has_attachments: 1,
             message_summary_info: Some(summary(vec![("ust", Value::Boolean(true))])),
+            chat_ids: vec![4, 9],
             ..row()
         };
         assert_eq!(
@@ -552,6 +561,7 @@ mod tests {
             Entry::Message {
                 header: Header {
                     author: Author::Me,
+                    chats: vec![ChatId(4), ChatId(9)],
                     dates: Dates {
                         sent: time(SENT),
                         delivered: time(SENT + 2),

@@ -82,6 +82,25 @@ other `date_*` columns are integers counting nanoseconds since
 2001-01-01T00:00:00Z. Zero means unset. Every observed `date` value is in
 nanoseconds; none is in seconds.
 
+## Detecting changes to existing rows
+
+Messages updates a row in place when it is delivered, read, edited or
+retracted. `ROWID` does not change, so paging by `ROWID` sees only new rows.
+jesec/imessage-rs, which follows the BlueBubbles contract, polls for rows where
+any of `date`, `date_delivered`, `date_read`, `date_edited` or `date_retracted`
+is at or after the last check (`append_update_date_sql` in
+`crates/imessage-db/src/imessage/repository.rs`). It keeps the dates it last
+saw per message to tell new rows from updated ones
+(`crates/imessage-watcher/src/pollers.rs`). imessage-exporter reads `ec` and
+`rp` only from rows whose `date_edited` is not 0.
+
+Date polling misses a change that sets no date. The one retracted row in the
+observed database, an outgoing message, carries `rp` while both
+`date_edited` and `date_retracted` are 0. It was likely retracted on another
+device and synced. No date poll returns that row after the retraction, and
+imessage-exporter does not read its `rp`. A full read still finds it, and
+decoding `message_summary_info` classifies it as retracted.
+
 ## Reactions and threads
 
 - `associated_message_type` 0 is an ordinary message. Observed reactions use
