@@ -3,11 +3,32 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, Params, params};
 
-use crate::message::{AppleTime, MessageId, RawMessage};
+use crate::message::{AppleTime, ChatId, HandleId, MessageId, RawMessage};
 
 #[derive(Debug)]
 pub struct Database {
     connection: Connection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawChat {
+    pub rowid: i64,
+    pub guid: String,
+    pub style: Option<i64>,
+    pub chat_identifier: Option<String>,
+    pub service_name: Option<String>,
+    pub display_name: Option<String>,
+    pub group_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawHandle {
+    pub rowid: i64,
+    pub id: String,
+    pub country: Option<String>,
+    pub service: String,
+    pub uncanonicalized_id: Option<String>,
+    pub person_centric_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -77,7 +98,58 @@ impl Database {
         )
     }
 
+    pub fn chats(&self) -> rusqlite::Result<Vec<RawChat>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT ROWID, guid, style, chat_identifier, service_name, display_name, group_id
+             FROM chat
+             ORDER BY ROWID",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(RawChat {
+                rowid: row.get(0)?,
+                guid: row.get(1)?,
+                style: row.get(2)?,
+                chat_identifier: row.get(3)?,
+                service_name: row.get(4)?,
+                display_name: row.get(5)?,
+                group_id: row.get(6)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn handles(&self) -> rusqlite::Result<Vec<RawHandle>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT ROWID, id, country, service, uncanonicalized_id, person_centric_id
+             FROM handle
+             ORDER BY ROWID",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(RawHandle {
+                rowid: row.get(0)?,
+                id: row.get(1)?,
+                country: row.get(2)?,
+                service: row.get(3)?,
+                uncanonicalized_id: row.get(4)?,
+                person_centric_id: row.get(5)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn chat_handles(&self) -> rusqlite::Result<Vec<(ChatId, HandleId)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT chat_id, handle_id FROM chat_handle_join ORDER BY chat_id, handle_id",
+        )?;
+        let rows =
+            statement.query_map([], |row| Ok((ChatId(row.get(0)?), HandleId(row.get(1)?))))?;
+        rows.collect()
+    }
+
     fn messages(&self, filter: &str, params: impl Params) -> rusqlite::Result<Vec<RawMessage>> {
+        let mut chats = self.connection.prepare_cached(
+            "SELECT chat_id FROM chat_message_join WHERE message_id = ?1 ORDER BY chat_id",
+        )?;
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT ROWID, guid, text, attributedBody, handle_id, service, date,
                     date_read, date_delivered, date_edited, date_retracted,
@@ -91,8 +163,9 @@ impl Database {
              {filter}"
         ))?;
         let rows = statement.query_map(params, |row| {
+            let rowid = row.get(0)?;
             Ok(RawMessage {
-                rowid: row.get(0)?,
+                rowid,
                 guid: row.get(1)?,
                 text: row.get(2)?,
                 attributed_body: row.get(3)?,
@@ -117,6 +190,9 @@ impl Database {
                 message_summary_info: row.get(22)?,
                 part_count: row.get(23)?,
                 cache_has_attachments: row.get(24)?,
+                chat_ids: chats
+                    .query_map([rowid], |chat| chat.get(0))?
+                    .collect::<rusqlite::Result<_>>()?,
             })
         })?;
         rows.collect()
@@ -169,6 +245,33 @@ mod tests {
                      message_summary_info BLOB DEFAULT NULL,
                      part_count INTEGER DEFAULT 0,
                      cache_has_attachments INTEGER DEFAULT 0
+                 );
+                 CREATE TABLE chat_message_join (
+                     chat_id INTEGER,
+                     message_id INTEGER,
+                     PRIMARY KEY (chat_id, message_id)
+                 );
+                 CREATE TABLE chat (
+                     ROWID INTEGER PRIMARY KEY AUTOINCREMENT,
+                     guid TEXT UNIQUE NOT NULL,
+                     style INTEGER,
+                     chat_identifier TEXT,
+                     service_name TEXT,
+                     display_name TEXT,
+                     group_id TEXT
+                 );
+                 CREATE TABLE handle (
+                     ROWID INTEGER PRIMARY KEY AUTOINCREMENT UNIQUE,
+                     id TEXT NOT NULL,
+                     country TEXT,
+                     service TEXT NOT NULL,
+                     uncanonicalized_id TEXT,
+                     person_centric_id TEXT
+                 );
+                 CREATE TABLE chat_handle_join (
+                     chat_id INTEGER,
+                     handle_id INTEGER,
+                     UNIQUE (chat_id, handle_id)
                  );",
             )
             .unwrap();
@@ -206,6 +309,7 @@ mod tests {
             message_summary_info: None,
             part_count: None,
             cache_has_attachments: 0,
+            chat_ids: vec![],
         }
     }
 
@@ -236,6 +340,7 @@ mod tests {
             message_summary_info: Some(vec![4, 5, 6]),
             part_count: Some(2),
             cache_has_attachments: 1,
+            chat_ids: vec![],
         }
     }
 
@@ -282,6 +387,14 @@ mod tests {
                 ],
             )
             .unwrap();
+        for chat_id in &raw.chat_ids {
+            connection
+                .execute(
+                    "INSERT INTO chat_message_join (chat_id, message_id) VALUES (?1, ?2)",
+                    params![chat_id, raw.rowid],
+                )
+                .unwrap();
+        }
     }
 
     #[test]
@@ -369,6 +482,107 @@ mod tests {
                 .messages_changed_since(AppleTime::from_nanos(SINCE + 4).unwrap())
                 .unwrap(),
             vec![]
+        );
+    }
+
+    #[test]
+    fn rows_carry_every_chat_they_belong_to_in_ascending_order() {
+        const SINCE: i64 = 700_000_000_000_000_000;
+        let in_chats = |rowid, chat_ids| RawMessage {
+            date: Some(SINCE),
+            chat_ids,
+            ..sparse(rowid)
+        };
+        let fixture = chat_db();
+        for raw in [
+            in_chats(1, vec![]),
+            in_chats(2, vec![7]),
+            in_chats(3, vec![12, 5]),
+        ] {
+            insert(&fixture.connection, &raw);
+        }
+        let expected = vec![
+            in_chats(1, vec![]),
+            in_chats(2, vec![7]),
+            in_chats(3, vec![5, 12]),
+        ];
+        let database = Database::open(&fixture.path).unwrap();
+        assert_eq!(database.messages_after(MessageId(0), 10).unwrap(), expected);
+        assert_eq!(
+            database
+                .messages_changed_since(AppleTime::from_nanos(SINCE).unwrap())
+                .unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn chats_handles_and_their_joins_round_trip() {
+        let fixture = chat_db();
+        fixture
+            .connection
+            .execute_batch(
+                "INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name, group_id)
+                 VALUES (1, 'CHAT-1', 45, 'one', 'iMessage', NULL, 'GROUP-1'),
+                        (2, 'CHAT-2', NULL, NULL, NULL, 'Team', NULL);
+                 INSERT INTO handle (ROWID, id, country, service, uncanonicalized_id, person_centric_id)
+                 VALUES (1, 'a', 'kr', 'SMS', 'A', 'P-1'),
+                        (2, 'b', NULL, 'iMessage', NULL, NULL);
+                 INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (2, 2), (2, 1), (1, 1);",
+            )
+            .unwrap();
+        let database = Database::open(&fixture.path).unwrap();
+        assert_eq!(
+            database.chats().unwrap(),
+            vec![
+                RawChat {
+                    rowid: 1,
+                    guid: "CHAT-1".to_owned(),
+                    style: Some(45),
+                    chat_identifier: Some("one".to_owned()),
+                    service_name: Some("iMessage".to_owned()),
+                    display_name: None,
+                    group_id: Some("GROUP-1".to_owned()),
+                },
+                RawChat {
+                    rowid: 2,
+                    guid: "CHAT-2".to_owned(),
+                    style: None,
+                    chat_identifier: None,
+                    service_name: None,
+                    display_name: Some("Team".to_owned()),
+                    group_id: None,
+                },
+            ]
+        );
+        assert_eq!(
+            database.handles().unwrap(),
+            vec![
+                RawHandle {
+                    rowid: 1,
+                    id: "a".to_owned(),
+                    country: Some("kr".to_owned()),
+                    service: "SMS".to_owned(),
+                    uncanonicalized_id: Some("A".to_owned()),
+                    person_centric_id: Some("P-1".to_owned()),
+                },
+                RawHandle {
+                    rowid: 2,
+                    id: "b".to_owned(),
+                    country: None,
+                    service: "iMessage".to_owned(),
+                    uncanonicalized_id: None,
+                    person_centric_id: None,
+                },
+            ]
+        );
+        assert_eq!(
+            database.chat_handles().unwrap(),
+            vec![
+                (ChatId(1), HandleId(1)),
+                (ChatId(2), HandleId(1)),
+                (ChatId(2), HandleId(2)),
+            ]
         );
     }
 
