@@ -63,7 +63,7 @@ The keys that record edits and retractions, as documented by imessage-exporter
 | key | meaning |
 |---|---|
 | `otr` | dictionary keyed by part index, one entry per body part |
-| `ec` | dictionary of part index to edit history, each `{d: timestamp, t: previous attributedBody, bcg: guid}` |
+| `ec` | dictionary of part index to every version of the part, current last, each `{d: seconds, t: attributedBody}` |
 | `rp` | array of retracted part indexes |
 | `rdfp` | array of part indexes whose retraction failed to deliver |
 | `euh` | array of recipient handles whose devices do not support edit and retract |
@@ -72,8 +72,8 @@ One outgoing row in the observed database matches the retraction shape: `rp` is
 `[0]`, `otr`, `euh` and `ust` are present, `text`, `attributedBody` and
 `part_count` are null or zero, and `date_retracted` is 0. So `date_retracted`
 alone does not find retracted messages, and a retracted message keeps no body
-in `message`. No row carries `ec`, so the edit shape is taken from
-imessage-exporter and not yet observed here.
+in `message`. The edit shape was observed in a live experiment, see
+[live-experiments.md](live-experiments.md).
 
 ## Dates
 
@@ -92,7 +92,8 @@ is at or after the last check (`append_update_date_sql` in
 `crates/imessage-db/src/imessage/repository.rs`). It keeps the dates it last
 saw per message to tell new rows from updated ones
 (`crates/imessage-watcher/src/pollers.rs`). imessage-exporter reads `ec` and
-`rp` only from rows whose `date_edited` is not 0.
+`rp` only from rows whose `date_edited` is not 0. In the live experiment both an
+edit and a retraction set `date_edited` and left `date_retracted` at 0.
 
 Date polling misses a change that sets no date. The one retracted row in the
 observed database, an outgoing message, carries `rp` while both
@@ -100,6 +101,9 @@ observed database, an outgoing message, carries `rp` while both
 device and synced. No date poll returns that row after the retraction, and
 imessage-exporter does not read its `rp`. A full read still finds it, and
 decoding `message_summary_info` classifies it as retracted.
+
+Deleting a message on the Mac sets no date either. It only removes the row's
+`chat_message_join` link, so a deletion shows as a message no chat links to.
 
 ## Reactions and threads
 
@@ -119,8 +123,9 @@ decoding `message_summary_info` classifies it as retracted.
 `deleted_messages`, `recoverable_message_part`,
 `chat_recoverable_message_join` and `unsynced_removed_recoverable_messages` are
 all empty in the observed database. `recoverable_message_part` has a
-`part_text` column, so a message deleted on this Mac may keep its text there
-during the recovery window. That is not yet observed.
+`part_text` column, but a message deleted or retracted on this Mac in the live
+experiment left all of them empty. The deleted message kept its row and body in
+`message`.
 
 ## Message columns
 
