@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags, Params, params};
 
@@ -53,6 +53,10 @@ impl std::error::Error for OpenError {
             OpenError::NotChatDb => None,
         }
     }
+}
+
+pub fn default_path(home: &Path) -> PathBuf {
+    home.join("Library/Messages/chat.db")
 }
 
 impl Database {
@@ -201,8 +205,6 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use tempfile::TempDir;
 
     use super::*;
@@ -583,6 +585,14 @@ mod tests {
                 (ChatId(2), HandleId(1)),
                 (ChatId(2), HandleId(2)),
             ]
+        );
+    }
+
+    #[test]
+    fn default_path_is_under_home_library_messages() {
+        assert_eq!(
+            default_path(Path::new("/Users/example")),
+            PathBuf::from("/Users/example/Library/Messages/chat.db")
         );
     }
 
