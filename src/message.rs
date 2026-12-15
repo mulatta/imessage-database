@@ -15,6 +15,9 @@ pub struct HandleId(pub i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChatId(pub i64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AttachmentId(pub i64);
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Guid(pub String);
 
@@ -72,6 +75,7 @@ pub struct RawMessage {
     pub part_count: Option<i64>,
     pub cache_has_attachments: i64,
     pub chat_ids: Vec<i64>,
+    pub attachment_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -98,6 +102,7 @@ pub struct Header {
     pub service: Option<String>,
     pub dates: Dates,
     pub chats: Vec<ChatId>,
+    pub attachments: Vec<AttachmentId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,7 +177,6 @@ pub enum Entry {
         thread: Option<Target>,
         association: Option<Association>,
         app: Option<App>,
-        has_attachments: bool,
     },
     Retracted {
         header: Header,
@@ -217,6 +221,7 @@ impl From<RawMessage> for Entry {
                 retracted: time(raw.date_retracted),
             },
             chats: raw.chat_ids.into_iter().map(ChatId).collect(),
+            attachments: raw.attachment_ids.into_iter().map(AttachmentId).collect(),
         };
         let body = row_body(raw.attributed_body, raw.text);
         if raw.item_type != 0 {
@@ -273,7 +278,6 @@ impl From<RawMessage> for Entry {
                     (None, None) => None,
                     (bundle_id, payload) => Some(App { bundle_id, payload }),
                 },
-                has_attachments: raw.cache_has_attachments != 0,
             },
         }
     }
@@ -428,6 +432,7 @@ mod tests {
             part_count: Some(1),
             cache_has_attachments: 0,
             chat_ids: vec![],
+            attachment_ids: vec![],
         }
     }
 
@@ -442,6 +447,7 @@ mod tests {
                 ..Dates::default()
             },
             chats: vec![],
+            attachments: vec![],
         }
     }
 
@@ -541,7 +547,6 @@ mod tests {
             thread: None,
             association: None,
             app: None,
-            has_attachments: false,
         }
     }
 
@@ -600,6 +605,7 @@ mod tests {
             cache_has_attachments: 1,
             message_summary_info: Some(summary(vec![("ust", Value::Boolean(true))])),
             chat_ids: vec![4, 9],
+            attachment_ids: vec![3, 8],
             ..row()
         };
         assert_eq!(
@@ -608,6 +614,7 @@ mod tests {
                 header: Header {
                     author: Author::Me,
                     chats: vec![ChatId(4), ChatId(9)],
+                    attachments: vec![AttachmentId(3), AttachmentId(8)],
                     dates: Dates {
                         sent: time(SENT),
                         delivered: time(SENT + 2),
@@ -624,7 +631,6 @@ mod tests {
                     bundle_id: Some("com.example.app".to_owned()),
                     payload: None,
                 }),
-                has_attachments: true,
             }
         );
     }
@@ -975,7 +981,6 @@ mod tests {
                         guid: Some("TARGET".to_owned()),
                     }),
                     app: None,
-                    has_attachments: false,
                 }
             );
         }
