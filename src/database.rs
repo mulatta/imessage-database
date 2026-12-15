@@ -1,9 +1,9 @@
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OpenFlags, Params, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, params};
 
-use crate::message::{AppleTime, ChatId, HandleId, MessageId, RawMessage};
+use crate::message::{AppleTime, AttachmentId, ChatId, HandleId, MessageId, RawMessage};
 
 #[derive(Debug)]
 pub struct Database {
@@ -31,6 +31,33 @@ pub struct RawHandle {
     pub person_centric_id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawAttachment {
+    pub rowid: i64,
+    pub guid: String,
+    pub filename: Option<String>,
+    pub uti: Option<String>,
+    pub mime_type: Option<String>,
+    pub transfer_name: Option<String>,
+    pub total_bytes: Option<i64>,
+    pub transfer_state: Option<i64>,
+    pub is_outgoing: Option<i64>,
+    pub is_sticker: Option<i64>,
+    pub hide_attachment: Option<i64>,
+}
+
+impl RawAttachment {
+    pub fn path(&self, home: &Path) -> Option<PathBuf> {
+        let filename = self.filename.as_deref()?;
+        match filename.strip_prefix("~/") {
+            Some(relative) => Some(home.join(relative)),
+            None => Path::new(filename)
+                .is_absolute()
+                .then(|| PathBuf::from(filename)),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum OpenError {
     NotChatDb,
@@ -53,6 +80,10 @@ impl std::error::Error for OpenError {
             OpenError::NotChatDb => None,
         }
     }
+}
+
+pub fn default_path(home: &Path) -> PathBuf {
+    home.join("Library/Messages/chat.db")
 }
 
 impl Database {
@@ -146,9 +177,48 @@ impl Database {
         rows.collect()
     }
 
+    pub fn attachments(&self, ids: &[AttachmentId]) -> rusqlite::Result<Vec<RawAttachment>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT ROWID, guid, filename, uti, mime_type, transfer_name, total_bytes,
+                    transfer_state, is_outgoing, is_sticker, hide_attachment
+             FROM attachment
+             WHERE ROWID = ?1",
+        )?;
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids.dedup();
+        ids.into_iter()
+            .filter_map(|id| {
+                statement
+                    .query_row([id.0], |row| {
+                        Ok(RawAttachment {
+                            rowid: row.get(0)?,
+                            guid: row.get(1)?,
+                            filename: row.get(2)?,
+                            uti: row.get(3)?,
+                            mime_type: row.get(4)?,
+                            transfer_name: row.get(5)?,
+                            total_bytes: row.get(6)?,
+                            transfer_state: row.get(7)?,
+                            is_outgoing: row.get(8)?,
+                            is_sticker: row.get(9)?,
+                            hide_attachment: row.get(10)?,
+                        })
+                    })
+                    .optional()
+                    .transpose()
+            })
+            .collect()
+    }
+
     fn messages(&self, filter: &str, params: impl Params) -> rusqlite::Result<Vec<RawMessage>> {
         let mut chats = self.connection.prepare_cached(
             "SELECT chat_id FROM chat_message_join WHERE message_id = ?1 ORDER BY chat_id",
+        )?;
+        let mut attachments = self.connection.prepare_cached(
+            "SELECT attachment_id FROM message_attachment_join
+             WHERE message_id = ?1
+             ORDER BY attachment_id",
         )?;
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT ROWID, guid, text, attributedBody, handle_id, service, date,
@@ -193,6 +263,9 @@ impl Database {
                 chat_ids: chats
                     .query_map([rowid], |chat| chat.get(0))?
                     .collect::<rusqlite::Result<_>>()?,
+                attachment_ids: attachments
+                    .query_map([rowid], |attachment| attachment.get(0))?
+                    .collect::<rusqlite::Result<_>>()?,
             })
         })?;
         rows.collect()
@@ -201,8 +274,6 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use tempfile::TempDir;
 
     use super::*;
@@ -272,6 +343,24 @@ mod tests {
                      chat_id INTEGER,
                      handle_id INTEGER,
                      UNIQUE (chat_id, handle_id)
+                 );
+                 CREATE TABLE message_attachment_join (
+                     message_id INTEGER,
+                     attachment_id INTEGER,
+                     UNIQUE (message_id, attachment_id)
+                 );
+                 CREATE TABLE attachment (
+                     ROWID INTEGER PRIMARY KEY AUTOINCREMENT,
+                     guid TEXT UNIQUE NOT NULL,
+                     filename TEXT,
+                     uti TEXT,
+                     mime_type TEXT,
+                     transfer_state INTEGER DEFAULT 0,
+                     is_outgoing INTEGER DEFAULT 0,
+                     transfer_name TEXT,
+                     total_bytes INTEGER DEFAULT 0,
+                     is_sticker INTEGER DEFAULT 0,
+                     hide_attachment INTEGER DEFAULT 0
                  );",
             )
             .unwrap();
@@ -310,6 +399,7 @@ mod tests {
             part_count: None,
             cache_has_attachments: 0,
             chat_ids: vec![],
+            attachment_ids: vec![],
         }
     }
 
@@ -341,6 +431,7 @@ mod tests {
             part_count: Some(2),
             cache_has_attachments: 1,
             chat_ids: vec![],
+            attachment_ids: vec![],
         }
     }
 
@@ -395,6 +486,70 @@ mod tests {
                 )
                 .unwrap();
         }
+        for attachment_id in &raw.attachment_ids {
+            connection
+                .execute(
+                    "INSERT INTO message_attachment_join (message_id, attachment_id) VALUES (?1, ?2)",
+                    params![raw.rowid, attachment_id],
+                )
+                .unwrap();
+        }
+    }
+
+    fn bare_attachment(rowid: i64) -> RawAttachment {
+        RawAttachment {
+            rowid,
+            guid: format!("ATTACHMENT-{rowid}"),
+            filename: None,
+            uti: None,
+            mime_type: None,
+            transfer_name: None,
+            total_bytes: None,
+            transfer_state: None,
+            is_outgoing: None,
+            is_sticker: None,
+            hide_attachment: None,
+        }
+    }
+
+    fn full_attachment(rowid: i64) -> RawAttachment {
+        RawAttachment {
+            rowid,
+            guid: format!("ATTACHMENT-{rowid}"),
+            filename: Some(format!("~/Library/Messages/Attachments/{rowid}/photo.jpeg")),
+            uti: Some("public.jpeg".to_owned()),
+            mime_type: Some("image/jpeg".to_owned()),
+            transfer_name: Some("photo.jpeg".to_owned()),
+            total_bytes: Some(2048),
+            transfer_state: Some(5),
+            is_outgoing: Some(1),
+            is_sticker: Some(0),
+            hide_attachment: Some(1),
+        }
+    }
+
+    fn insert_attachment(connection: &Connection, raw: &RawAttachment) {
+        connection
+            .execute(
+                "INSERT INTO attachment (
+                     ROWID, guid, filename, uti, mime_type, transfer_name, total_bytes,
+                     transfer_state, is_outgoing, is_sticker, hide_attachment
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    raw.rowid,
+                    raw.guid,
+                    raw.filename,
+                    raw.uti,
+                    raw.mime_type,
+                    raw.transfer_name,
+                    raw.total_bytes,
+                    raw.transfer_state,
+                    raw.is_outgoing,
+                    raw.is_sticker,
+                    raw.hide_attachment,
+                ],
+            )
+            .unwrap();
     }
 
     #[test]
@@ -517,6 +672,85 @@ mod tests {
     }
 
     #[test]
+    fn rows_carry_every_attachment_they_link_in_ascending_order() {
+        const SINCE: i64 = 700_000_000_000_000_000;
+        let with_attachments = |rowid, attachment_ids| RawMessage {
+            date: Some(SINCE),
+            attachment_ids,
+            ..sparse(rowid)
+        };
+        let fixture = chat_db();
+        for raw in [
+            with_attachments(1, vec![]),
+            with_attachments(2, vec![7]),
+            with_attachments(3, vec![12, 5]),
+        ] {
+            insert(&fixture.connection, &raw);
+        }
+        let expected = vec![
+            with_attachments(1, vec![]),
+            with_attachments(2, vec![7]),
+            with_attachments(3, vec![5, 12]),
+        ];
+        let database = Database::open(&fixture.path).unwrap();
+        assert_eq!(database.messages_after(MessageId(0), 10).unwrap(), expected);
+        assert_eq!(
+            database
+                .messages_changed_since(AppleTime::from_nanos(SINCE).unwrap())
+                .unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn attachments_round_trip_in_rowid_order_without_unknown_ids() {
+        let fixture = chat_db();
+        for raw in [full_attachment(3), bare_attachment(1), full_attachment(2)] {
+            insert_attachment(&fixture.connection, &raw);
+        }
+        let database = Database::open(&fixture.path).unwrap();
+        assert_eq!(
+            database
+                .attachments(&[
+                    AttachmentId(3),
+                    AttachmentId(99),
+                    AttachmentId(1),
+                    AttachmentId(3),
+                ])
+                .unwrap(),
+            vec![bare_attachment(1), full_attachment(3)]
+        );
+        assert_eq!(database.attachments(&[]).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn attachment_path_expands_home_and_keeps_absolute_paths() {
+        let home = Path::new("/Users/example");
+        for (filename, expected) in [
+            (
+                Some("~/Library/Messages/Attachments/a/photo.jpeg"),
+                Some("/Users/example/Library/Messages/Attachments/a/photo.jpeg"),
+            ),
+            (Some("/var/tmp/photo.jpeg"), Some("/var/tmp/photo.jpeg")),
+            (None, None),
+            (Some("Library/photo.jpeg"), None),
+            (Some("~other/photo.jpeg"), None),
+            (Some("~"), None),
+            (Some(""), None),
+        ] {
+            let attachment = RawAttachment {
+                filename: filename.map(str::to_owned),
+                ..bare_attachment(1)
+            };
+            assert_eq!(
+                attachment.path(home),
+                expected.map(PathBuf::from),
+                "{filename:?}"
+            );
+        }
+    }
+
+    #[test]
     fn chats_handles_and_their_joins_round_trip() {
         let fixture = chat_db();
         fixture
@@ -583,6 +817,14 @@ mod tests {
                 (ChatId(2), HandleId(1)),
                 (ChatId(2), HandleId(2)),
             ]
+        );
+    }
+
+    #[test]
+    fn default_path_is_under_home_library_messages() {
+        assert_eq!(
+            default_path(Path::new("/Users/example")),
+            PathBuf::from("/Users/example/Library/Messages/chat.db")
         );
     }
 

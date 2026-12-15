@@ -148,3 +148,41 @@ The `message` table has 103 columns. Columns a reader needs:
 
 Every `date_*` column observed holds integers only. `date_updated`,
 `retry_count` and the `date_preview_*` columns are null on most rows.
+
+## Attachments
+
+`message_attachment_join` links a message to its rows in `attachment`. In the
+observed database, `cache_has_attachments` agrees with that table. Every
+message with the flag set has join rows, and every message with join rows has
+the flag set. A reader can take the attachment list from the join alone.
+
+About seven attachment rows in eight are linked to a message through
+`message_attachment_join`. The other rows belong to no message.
+
+`filename` starts with `~/` in about four rows in five and is null in about one
+in five. No observed `filename` is an absolute path. `~/` stands for the home
+directory of the user who owns the database.
+
+Fewer than one `~/` path in ten names a file that exists on disk on the observed
+Mac. A missing file is a normal state, not a broken row. The file was likely
+offloaded to iCloud or never downloaded. A reader that opens attachment files
+must expect it.
+
+Observed `transfer_state` values are 0, 5 and 7. `hide_attachment` is set on a
+few rows.
+
+| column | type | note |
+|---|---|---|
+| `ROWID` | INTEGER | joined from `message_attachment_join.attachment_id` |
+| `guid` | TEXT | declared NOT NULL |
+| `filename` | TEXT | `~/` path or null |
+| `uti` | TEXT | type identifier such as `public.jpeg` |
+| `mime_type` | TEXT | MIME type |
+| `transfer_name` | TEXT | file name without a directory |
+| `total_bytes` | INTEGER | size in bytes |
+| `transfer_state` | INTEGER | 0, 5 or 7 observed |
+| `is_outgoing` | INTEGER | 1 for outgoing attachments |
+| `is_sticker` | INTEGER | 0 on every observed row |
+| `hide_attachment` | INTEGER | 1 on a few rows |
+
+Every integer column above is declared with `DEFAULT 0` but without NOT NULL.

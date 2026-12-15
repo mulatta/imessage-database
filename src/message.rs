@@ -1,5 +1,6 @@
 use std::io::Cursor;
 use std::num::NonZeroI64;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use plist::Value;
 
@@ -13,6 +14,9 @@ pub struct HandleId(pub i64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChatId(pub i64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AttachmentId(pub i64);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Guid(pub String);
@@ -30,6 +34,16 @@ impl AppleTime {
 
     pub fn nanos(self) -> i64 {
         self.0.get()
+    }
+
+    pub fn to_system_time(self) -> Option<SystemTime> {
+        let epoch = UNIX_EPOCH.checked_add(Duration::from_secs(APPLE_EPOCH_UNIX_SECONDS))?;
+        let offset = Duration::from_nanos(self.nanos().unsigned_abs());
+        if self.nanos() < 0 {
+            epoch.checked_sub(offset)
+        } else {
+            epoch.checked_add(offset)
+        }
     }
 }
 
@@ -61,6 +75,7 @@ pub struct RawMessage {
     pub part_count: Option<i64>,
     pub cache_has_attachments: i64,
     pub chat_ids: Vec<i64>,
+    pub attachment_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,6 +102,7 @@ pub struct Header {
     pub service: Option<String>,
     pub dates: Dates,
     pub chats: Vec<ChatId>,
+    pub attachments: Vec<AttachmentId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -161,7 +177,6 @@ pub enum Entry {
         thread: Option<Target>,
         association: Option<Association>,
         app: Option<App>,
-        has_attachments: bool,
     },
     Retracted {
         header: Header,
@@ -184,6 +199,7 @@ pub enum Entry {
 }
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
+const APPLE_EPOCH_UNIX_SECONDS: u64 = 978_307_200;
 
 impl From<RawMessage> for Entry {
     fn from(raw: RawMessage) -> Self {
@@ -205,6 +221,7 @@ impl From<RawMessage> for Entry {
                 retracted: time(raw.date_retracted),
             },
             chats: raw.chat_ids.into_iter().map(ChatId).collect(),
+            attachments: raw.attachment_ids.into_iter().map(AttachmentId).collect(),
         };
         let body = row_body(raw.attributed_body, raw.text);
         if raw.item_type != 0 {
@@ -261,7 +278,6 @@ impl From<RawMessage> for Entry {
                     (None, None) => None,
                     (bundle_id, payload) => Some(App { bundle_id, payload }),
                 },
-                has_attachments: raw.cache_has_attachments != 0,
             },
         }
     }
@@ -416,6 +432,7 @@ mod tests {
             part_count: Some(1),
             cache_has_attachments: 0,
             chat_ids: vec![],
+            attachment_ids: vec![],
         }
     }
 
@@ -430,6 +447,7 @@ mod tests {
                 ..Dates::default()
             },
             chats: vec![],
+            attachments: vec![],
         }
     }
 
@@ -529,7 +547,6 @@ mod tests {
             thread: None,
             association: None,
             app: None,
-            has_attachments: false,
         }
     }
 
@@ -539,6 +556,40 @@ mod tests {
             associated_message_type: kind,
             associated_message_guid: Some(guid.to_owned()),
             ..row()
+        }
+    }
+
+    fn unix(seconds: i64, nanos: u32) -> SystemTime {
+        let offset = Duration::new(seconds.unsigned_abs(), 0);
+        let whole = if seconds < 0 {
+            UNIX_EPOCH - offset
+        } else {
+            UNIX_EPOCH + offset
+        };
+        whole + Duration::from_nanos(nanos.into())
+    }
+
+    #[test]
+    fn apple_time_counts_from_2001_in_system_time() {
+        const DAY: i64 = 86_400 * NANOS_PER_SECOND;
+        for (nanos, expected) in [
+            (1, unix(978_307_200, 1)),
+            (-1, unix(978_307_199, 999_999_999)),
+            (DAY, unix(978_393_600, 0)),
+            (
+                500_000_000_000_000_000 + 250,
+                unix(978_307_200 + 500_000_000, 250),
+            ),
+            (-(978_307_200 * NANOS_PER_SECOND), UNIX_EPOCH),
+            (-(978_307_200 * NANOS_PER_SECOND) - DAY, unix(-86_400, 0)),
+            (i64::MAX, unix(978_307_200 + 9_223_372_036, 854_775_807)),
+            (i64::MIN, unix(978_307_200 - 9_223_372_037, 145_224_192)),
+        ] {
+            assert_eq!(
+                AppleTime::from_nanos(nanos).unwrap().to_system_time(),
+                Some(expected),
+                "{nanos}"
+            );
         }
     }
 
@@ -554,6 +605,7 @@ mod tests {
             cache_has_attachments: 1,
             message_summary_info: Some(summary(vec![("ust", Value::Boolean(true))])),
             chat_ids: vec![4, 9],
+            attachment_ids: vec![3, 8],
             ..row()
         };
         assert_eq!(
@@ -562,6 +614,7 @@ mod tests {
                 header: Header {
                     author: Author::Me,
                     chats: vec![ChatId(4), ChatId(9)],
+                    attachments: vec![AttachmentId(3), AttachmentId(8)],
                     dates: Dates {
                         sent: time(SENT),
                         delivered: time(SENT + 2),
@@ -578,7 +631,6 @@ mod tests {
                     bundle_id: Some("com.example.app".to_owned()),
                     payload: None,
                 }),
-                has_attachments: true,
             }
         );
     }
@@ -929,7 +981,6 @@ mod tests {
                         guid: Some("TARGET".to_owned()),
                     }),
                     app: None,
-                    has_attachments: false,
                 }
             );
         }
